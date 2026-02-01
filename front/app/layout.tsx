@@ -1,22 +1,44 @@
+import React from "react"
 import type { Metadata } from 'next'
 import { Geist, Geist_Mono } from 'next/font/google'
+import { Analytics } from '@vercel/analytics/next'
 import './globals.css'
+import { ThemeProvider } from '@/components/theme-provider'
 
-const geist = Geist({ subsets: ['latin'], variable: '--font-geist' })
-const geistMono = Geist_Mono({ subsets: ['latin'], variable: '--font-geist-mono' })
+const _geist = Geist({ subsets: ["latin"] });
+const _geistMono = Geist_Mono({ subsets: ["latin"] });
 
 export const metadata: Metadata = {
-  title: 'Paceito - Sustainable Fashion Hub',
-  description: 'Vende tu ropa usada y compra moda sostenible con Paceito.',
+  title: 'Paceíto | Rutas por Colombia',
+  description: 'Descubre rutas por todos los departamentos y municipios de Colombia',
 
-  icons: { icon: '/logo.png' },
+  icons: {
+    icon: [
+      {
+        url: '/logo.png',
+        media: '(prefers-color-scheme: light)',
+      },
+      {
+        url: '/logo.png',
+        media: '(prefers-color-scheme: dark)',
+      },
+
+    ]
+  },
 }
 
-export default function RootLayout({ children }: { children: React.ReactNode }) {
+export default function RootLayout({
+  children,
+}: Readonly<{
+  children: React.ReactNode
+}>) {
   return (
     <html lang="es" suppressHydrationWarning>
-      <body className={`${geist.variable} ${geistMono.variable} font-sans antialiased`}>
-        {children}
+      <body className={`font-sans antialiased`}>
+        <ThemeProvider>
+          {children}
+        </ThemeProvider>
+        <Analytics />
       </body>
     </html>
   )

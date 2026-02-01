@@ -78,11 +78,13 @@ class TicketCheckIn(models.Model):
     STATUS_PENDING = "pending"
     STATUS_VALIDATED = "validated"
     STATUS_CANCELLED = "cancelled"
+    STATUS_EXPIRED = "expired"
 
     STATUS_CHOICES = [
         (STATUS_PENDING, "Pendiente"),
         (STATUS_VALIDATED, "Validado"),
         (STATUS_CANCELLED, "Cancelado"),
+        (STATUS_EXPIRED, "Expirado"),
     ]
 
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)

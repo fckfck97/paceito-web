@@ -6,14 +6,14 @@ from .models import UserAccount as User, LoginLog, UserProfile
 class UserProfileSerializer(serializers.ModelSerializer):
     avatar_url = serializers.SerializerMethodField()
     cover_url = serializers.SerializerMethodField()
-    posts_count = serializers.SerializerMethodField()
+
     class Meta:
         model = UserProfile
         fields = (
             'bio',
             'avatar_url',
             'cover_url',
-            'posts_count',
+
         )
         extra_kwargs = {
             'bio': {'required': False, 'allow_blank': True},
@@ -33,8 +33,6 @@ class UserProfileSerializer(serializers.ModelSerializer):
     def get_cover_url(self, obj):
         return self._build_absolute_uri(obj.cover_image)
 
-    def get_posts_count(self, obj):
-        return obj.user.products.count() if obj.user_id else 0
 
 class UserCreateSerializer(UserCreateSerializer):
 
@@ -147,7 +145,6 @@ class PublicProfileSerializer(serializers.Serializer):
     bio = serializers.CharField(allow_blank=True, required=False)
     avatar_url = serializers.CharField(allow_null=True)
     cover_url = serializers.CharField(allow_null=True)
-    posts_count = serializers.IntegerField()
     products = serializers.ListField(child=serializers.DictField())
 
 

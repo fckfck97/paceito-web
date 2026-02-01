@@ -22,6 +22,12 @@ class TicketCheckInSerializer(serializers.ModelSerializer):
     buyer_phone = serializers.CharField(source="order_item.order.telephone_number", read_only=True)
     pickup_address = serializers.CharField(source="order_item.order.address_line_1", read_only=True)
     pickup_city = serializers.CharField(source="order_item.order.city", read_only=True)
+    validated_by_id = serializers.UUIDField(source="validated_by.id", read_only=True, allow_null=True)
+    validated_by_name = serializers.CharField(source="validated_by.full_name", read_only=True, allow_null=True)
+    validated_by_email = serializers.EmailField(source="validated_by.email", read_only=True, allow_null=True)
+    generated_by_id = serializers.UUIDField(source="generated_by.id", read_only=True, allow_null=True)
+    generated_by_name = serializers.CharField(source="generated_by.full_name", read_only=True, allow_null=True)
+    generated_by_email = serializers.EmailField(source="generated_by.email", read_only=True, allow_null=True)
 
     class Meta:
         model = TicketCheckIn
@@ -35,6 +41,12 @@ class TicketCheckInSerializer(serializers.ModelSerializer):
             "seat_passengers",
             "created_at",
             "validated_at",
+            "validated_by_id",
+            "validated_by_name",
+            "validated_by_email",
+            "generated_by_id",
+            "generated_by_name",
+            "generated_by_email",
             "product_name",
             "product_id",
             "order_transaction",

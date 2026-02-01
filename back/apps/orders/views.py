@@ -1,4 +1,8 @@
 import logging
+import re
+from datetime import datetime, time, timedelta
+from typing import Optional
+from zoneinfo import ZoneInfo
 
 from rest_framework.views import APIView
 from rest_framework.response import Response
@@ -68,6 +72,143 @@ def _can_validate_ticket(user, order: Order):
     if _user_is_validator(user) or _user_is_driver(user):
         return True
     return _user_is_vendor_in_order(user, order)
+
+
+def _get_timezone_for_item(order_item: OrderItem):
+    tz_name = getattr(getattr(order_item, "product", None), "timezone", None)
+    if tz_name:
+        try:
+            return ZoneInfo(tz_name)
+        except Exception:
+            pass
+    return timezone.get_current_timezone()
+
+
+def _parse_departure_time(value: Optional[str]):
+    if not value:
+        return None
+    match = re.match(r"^\s*(\d{1,2})(?::(\d{2}))?\s*(AM|PM)?\s*$", value, re.I)
+    if not match:
+        return None
+    hour = int(match.group(1))
+    minute = int(match.group(2) or 0)
+    meridiem = match.group(3)
+    if meridiem:
+        meridiem = meridiem.upper()
+        if meridiem == "PM" and hour < 12:
+            hour += 12
+        if meridiem == "AM" and hour == 12:
+            hour = 0
+    if hour > 23 or minute > 59:
+        return None
+    return time(hour, minute)
+
+
+def _get_departure_datetime(order_item: OrderItem):
+    if not order_item.departure_date:
+        return None
+    tz = _get_timezone_for_item(order_item)
+    parsed_time = _parse_departure_time(order_item.departure_time or "")
+    if not parsed_time:
+        return datetime.combine(order_item.departure_date, time.min).replace(tzinfo=tz)
+    return datetime.combine(order_item.departure_date, parsed_time).replace(tzinfo=tz)
+
+
+def _get_ticket_expiration_datetime(order_item: OrderItem):
+    trip_end_time = getattr(getattr(order_item, "order", None), "trip_end_time", None)
+    if trip_end_time:
+        if timezone.is_naive(trip_end_time):
+            return timezone.make_aware(trip_end_time, timezone.get_current_timezone())
+        return trip_end_time
+
+    order = getattr(order_item, "order", None)
+
+    if not order_item.departure_date:
+        order_date = getattr(order, "date_issued", None)
+        if order_date:
+            if timezone.is_naive(order_date):
+                order_date = timezone.make_aware(order_date, timezone.get_current_timezone())
+            return order_date + timedelta(days=1)
+        return None
+
+    tz = _get_timezone_for_item(order_item)
+    if not order_item.departure_time:
+        return datetime.combine(order_item.departure_date, time.max).replace(tzinfo=tz)
+
+    departure_dt = _get_departure_datetime(order_item)
+    if not departure_dt:
+        return None
+
+    duration = getattr(getattr(order_item, "product", None), "duration_minutes", None) or 60
+    return departure_dt + timedelta(minutes=duration)
+
+
+def _is_ticket_expired(checkin: TicketCheckIn, now):
+    if checkin.status == TicketCheckIn.STATUS_VALIDATED:
+        return False
+    order_item = checkin.order_item
+    if not order_item:
+        return False
+    expiration = _get_ticket_expiration_datetime(order_item)
+    if not expiration:
+        return False
+
+    tz = _get_timezone_for_item(order_item)
+    now_local = now.astimezone(tz) if timezone.is_aware(now) else timezone.make_aware(now, tz)
+    expiration_local = (
+        expiration.astimezone(tz)
+        if timezone.is_aware(expiration)
+        else timezone.make_aware(expiration, tz)
+    )
+
+    return now_local > expiration_local
+
+
+def _get_order_completion_deadline(order: Order, order_items, checkins, now):
+    if order.trip_end_time:
+        trip_end = order.trip_end_time
+        if timezone.is_naive(trip_end):
+            return timezone.make_aware(trip_end, timezone.get_current_timezone())
+        return trip_end
+
+    deadlines = []
+    for item in order_items:
+        end_time = _get_ticket_expiration_datetime(item)
+        if end_time:
+            deadlines.append(end_time)
+
+    if not deadlines:
+        for checkin in checkins:
+            if not checkin.validated_at:
+                continue
+            duration = getattr(getattr(checkin.order_item, "product", None), "duration_minutes", None) or 60
+            validated_at = checkin.validated_at
+            if timezone.is_naive(validated_at):
+                validated_at = timezone.make_aware(validated_at, timezone.get_current_timezone())
+            deadlines.append(validated_at + timedelta(minutes=duration))
+
+    if not deadlines:
+        return None
+
+    return max(deadlines)
+
+
+def _sync_order_status_for_time(order: Order, order_items, checkins, now):
+    if order.status in [Order.OrderStatus.cancelled, Order.OrderStatus.completed]:
+        return order.status
+
+    validated_exists = any(
+        checkin.status == TicketCheckIn.STATUS_VALIDATED for checkin in checkins
+    )
+
+    if validated_exists:
+        deadline = _get_order_completion_deadline(order, order_items, checkins, now)
+        if deadline and now > deadline:
+            order.status = Order.OrderStatus.completed
+            order.save(update_fields=["status", "updated_at"])
+            return order.status
+
+    return order.status
 
 
 class OrderView(APIView):
@@ -142,8 +283,42 @@ class ListOrdersView(APIView):
             result = []
 
             for order in orders:
+                order_items = list(
+                    OrderItem.objects.filter(order=order).select_related("product")
+                )
+                checkins = list(
+                    TicketCheckIn.objects.filter(order_item__order=order).select_related(
+                        "order_item",
+                        "order_item__product",
+                        "order_item__order",
+                    )
+                )
+                now = timezone.now()
+                expired_count = 0
+                total_checkins = len(checkins)
+                validated_exists = False
+                for checkin in checkins:
+                    if checkin.status == TicketCheckIn.STATUS_VALIDATED:
+                        validated_exists = True
+                        continue
+                    if checkin.status == TicketCheckIn.STATUS_PENDING and _is_ticket_expired(checkin, now):
+                        checkin.status = TicketCheckIn.STATUS_EXPIRED
+                        checkin.updated_at = now
+                        checkin.save(update_fields=["status", "updated_at"])
+                    if checkin.status == TicketCheckIn.STATUS_EXPIRED:
+                        expired_count += 1
+
+                derived_status = _sync_order_status_for_time(order, order_items, checkins, now)
+                if (
+                    derived_status not in [Order.OrderStatus.completed, Order.OrderStatus.cancelled]
+                    and total_checkins
+                    and not validated_exists
+                    and expired_count == total_checkins
+                ):
+                    derived_status = TicketCheckIn.STATUS_EXPIRED
+
                 item = {}
-                item['status'] = order.status
+                item['status'] = derived_status
                 item['transaction_id'] = order.transaction_id
                 item['amount'] = order.amount
                 item['shipping_price'] = order.shipping_price
@@ -188,14 +363,45 @@ class ListOrderDetailView(APIView):
                 status=status.HTTP_403_FORBIDDEN
             )
 
-        order_items = (
+        order_items = list(
             OrderItem.objects.select_related('product')
             .order_by('-date_added')
             .filter(order=order)
         )
 
+        checkins = list(
+            TicketCheckIn.objects.filter(order_item__order=order).select_related(
+                "order_item",
+                "order_item__product",
+                "order_item__order",
+            )
+        )
+        now = timezone.now()
+        expired_count = 0
+        total_checkins = len(checkins)
+        validated_exists = False
+        for checkin in checkins:
+            if checkin.status == TicketCheckIn.STATUS_VALIDATED:
+                validated_exists = True
+                continue
+            if checkin.status == TicketCheckIn.STATUS_PENDING and _is_ticket_expired(checkin, now):
+                checkin.status = TicketCheckIn.STATUS_EXPIRED
+                checkin.updated_at = now
+                checkin.save(update_fields=["status", "updated_at"])
+            if checkin.status == TicketCheckIn.STATUS_EXPIRED:
+                expired_count += 1
+
+        derived_status = _sync_order_status_for_time(order, order_items, checkins, now)
+        if (
+            derived_status not in [Order.OrderStatus.completed, Order.OrderStatus.cancelled]
+            and total_checkins
+            and not validated_exists
+            and expired_count == total_checkins
+        ):
+            derived_status = TicketCheckIn.STATUS_EXPIRED
+
         result = {
-            'status': order.status,
+            'status': derived_status,
             'transaction_id': order.transaction_id,
             'amount': order.amount,
             'full_name': order.full_name,
@@ -251,8 +457,21 @@ class TicketCheckInView(APIView):
                 status=status.HTTP_403_FORBIDDEN,
             )
         checkins = TicketCheckIn.objects.filter(order_item__order=order).select_related(
-            "order_item", "order_item__product"
+            "order_item",
+            "order_item__product",
+            "order_item__order",
+            "validated_by",
+            "generated_by",
         )
+        now = timezone.now()
+        for checkin in checkins:
+            if (
+                checkin.status == TicketCheckIn.STATUS_PENDING
+                and _is_ticket_expired(checkin, now)
+            ):
+                checkin.status = TicketCheckIn.STATUS_EXPIRED
+                checkin.updated_at = now
+                checkin.save(update_fields=["status", "updated_at"])
         serializer = TicketCheckInSerializer(checkins, many=True)
         return Response(serializer.data)
 
@@ -327,6 +546,16 @@ class TicketCheckInValidateView(APIView):
             return Response(
                 {"detail": "No tienes permisos para validar este pase."},
                 status=status.HTTP_403_FORBIDDEN,
+            )
+        now = timezone.now()
+        if checkin.status == TicketCheckIn.STATUS_EXPIRED or _is_ticket_expired(checkin, now):
+            if checkin.status != TicketCheckIn.STATUS_EXPIRED:
+                checkin.status = TicketCheckIn.STATUS_EXPIRED
+                checkin.updated_at = now
+                checkin.save(update_fields=["status", "updated_at"])
+            return Response(
+                {"detail": "El pase expiro y no puede ser redimido."},
+                status=status.HTTP_410_GONE,
             )
 
         if checkin.status == TicketCheckIn.STATUS_VALIDATED:
