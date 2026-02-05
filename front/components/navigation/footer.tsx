@@ -17,14 +17,15 @@ export default function Footer() {
             <div>
               <p className="font-semibold text-sm mb-4">Legal</p>
               <ul className="space-y-2 text-sm text-muted-foreground">
-                <li><a href="#" className="hover:text-foreground">Términos</a></li>
-                <li><a href="#" className="hover:text-foreground">Privacidad</a></li>
+                <li><a href="/terminos-condiciones" className="hover:text-foreground">Términos</a></li>
+                <li><a href="/politicas-privacidad" className="hover:text-foreground">Privacidad</a></li>
+                <li><a href="/eliminar-cuenta" className="hover:text-foreground">Eliminar cuenta</a></li>
               </ul>
             </div>
             <div>
               <p className="font-semibold text-sm mb-4">Contacto</p>
               <ul className="space-y-2 text-sm text-muted-foreground">
-                <li><a href="mailto:hola@paceito.co">hola@paceito.co</a></li>
+                <li><a href="mailto:contact@paceito.com.co">contact@paceito.com.co</a></li>
               </ul>
             </div>
           </div>
